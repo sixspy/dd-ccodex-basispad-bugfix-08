@@ -4,6 +4,12 @@ window.MarginView = {
   data() {
     return { form: { sleeve_id: "", instrument_id: "1", qty: "" }, err: "" };
   },
+  computed: {
+    // BUGFIX-08：锁态来自后端重算响应（settle_locked），与标记禁写、强平封禁同源
+    lockedStates() {
+      return (this.states || []).filter((s) => s.settle_locked);
+    },
+  },
   methods: {
     async recompute(id) {
       try { await BasisAPI.recomputeMargin(id); this.$emit("refresh"); }
@@ -27,15 +33,22 @@ window.MarginView = {
   },
   template: `
   <div>
+    <div class="panel" v-if="lockedStates.length">
+      <div class="err" style="margin:0">
+        🔒 结算批次 {{ lockedStates[0].settle_locked_code }} 锁定中：强平写路径封禁，标记价禁改，保证金按封批快照口径重算。
+      </div>
+    </div>
     <div class="panel">
       <h3>保证金状态</h3>
       <table>
-        <thead><tr><th>簿</th><th>权益</th><th>占用</th><th>可用</th><th>状态</th><th></th></tr></thead>
+        <thead><tr><th>簿</th><th>权益</th><th>占用</th><th>可用</th><th>状态</th><th>结算锁态</th><th></th></tr></thead>
         <tbody>
           <tr v-for="r in states" :key="r.sleeve_id">
             <td>{{ r.sleeve_id }}</td><td>{{ r.equity }}</td><td>{{ r.used_margin }}</td>
             <td>{{ r.available }}</td>
             <td><span class="tag" :class="r.status==='ok'?'ok':(r.status==='warn'?'warn':'bad')">{{ r.status }}</span></td>
+            <td><span v-if="r.settle_locked === undefined" class="tag">—</span>
+              <span v-else class="tag" :class="r.settle_locked ? 'bad' : 'ok'">{{ r.settle_locked ? '锁定' : '开放' }}</span></td>
             <td><button class="btn secondary" @click="recompute(r.sleeve_id)">重算</button></td>
           </tr>
         </tbody>

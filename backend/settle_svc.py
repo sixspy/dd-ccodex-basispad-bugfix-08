@@ -33,12 +33,36 @@ def list_batches(status: str | None = None, user=Depends(current_user)):
 
 @router.get("/batches/{bid}")
 def get_batch(bid: int, user=Depends(current_user)):
+    # BUGFIX-08：封批快照跨表联查核。锁期正式标记不得改口；本接口把封批时
+    # 落定的 settle_items.mtm_pnl 与当前正式 mark_prices 重算值并排给出，
+    # 任何漂移都以 snapshot_ok=False 暴露，禁止封批页把新标当封批内有效（假绿）。
     with connect() as conn:
         row = conn.execute("SELECT * FROM settle_batches WHERE id=?", (bid,)).fetchone()
         if not row:
             raise HTTPException(404, "批次不存在")
-        items = [dict(r) for r in conn.execute("SELECT * FROM settle_items WHERE batch_id=?", (bid,)).fetchall()]
-        return {**dict(row), "items": items}
+        items = []
+        total_drift = 0.0
+        for r in conn.execute("SELECT * FROM settle_items WHERE batch_id=?", (bid,)).fetchall():
+            pos = conn.execute(
+                "SELECT qty, avg_entry FROM positions WHERE sleeve_id=? AND instrument_id=?",
+                (r["sleeve_id"], r["instrument_id"]),
+            ).fetchone()
+            mark_row = conn.execute(
+                "SELECT mark FROM mark_prices WHERE instrument_id=?", (r["instrument_id"],)
+            ).fetchone()
+            if pos and mark_row:
+                recomputed = unrealized_pnl(pos["qty"], pos["avg_entry"], mark_row["mark"])
+            else:
+                recomputed = r["mtm_pnl"]
+            drift = recomputed - r["mtm_pnl"]
+            total_drift += drift
+            items.append({**dict(r), "recomputed_mtm": recomputed, "mtm_drift": drift})
+        return {
+            **dict(row),
+            "items": items,
+            "mtm_drift": total_drift,
+            "snapshot_ok": abs(total_drift) < 1e-9,
+        }
 
 
 @router.post("/batches")
@@ -84,7 +108,7 @@ def create_batch(body: BatchBody, user=Depends(require_roles("admin", "trader"))
         return row_to_dict(conn.execute("SELECT * FROM settle_batches WHERE id=?", (bid,)).fetchone())
 
 
-# BUGFIX-08 埋雷：结算侧不拦锁期改标假绿
+# BUGFIX-08 锁标修锚：锁期改标在 marks 服务整笔拒写；封批快照由 get_batch 跨表联查核假绿。
 @router.post("/batches/{bid}/lock")
 def lock_batch(bid: int, user=Depends(require_roles("admin", "trader"))):
     assert_writable_role(user["role"])

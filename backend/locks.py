@@ -20,6 +20,9 @@ class LockBody(BaseModel):
 
 
 def acquire_lock(conn, resource: str, holder: str, reason: str = "", ttl_sec: int = 120) -> None:
+    # BUGFIX-08：争用段物理分开时，独立连接并发写需要确定性等待窗口，
+    # 避免 SQLITE_BUSY 把互斥争用变成随机 500；拿不到锁仍以 409 互斥失败。
+    conn.execute("PRAGMA busy_timeout=5000")
     now = time.time()
     conn.execute("DELETE FROM write_locks WHERE expires_at < ?", (now,))
     row = conn.execute("SELECT * FROM write_locks WHERE resource=?", (resource,)).fetchone()

@@ -69,7 +69,17 @@ def recompute(sleeve_id: int, user=Depends(require_roles("admin", "trader"))):
             (sleeve_id, equity, used, avail, status, None, time.time()),
         )
         conn.commit()
-        return row_to_dict(conn.execute("SELECT * FROM margin_states WHERE sleeve_id=?", (sleeve_id,)).fetchone())
+        # BUGFIX-08：保证金重算只读取正式 mark_prices；锁期标记禁写（见 marks_svc），
+        # 故锁期重算天然基于封批快照口径。透出 settle_locked 供强平页明示写路径封禁。
+        locked = conn.execute(
+            "SELECT code FROM settle_batches WHERE status='locked' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        out = row_to_dict(
+            conn.execute("SELECT * FROM margin_states WHERE sleeve_id=?", (sleeve_id,)).fetchone()
+        )
+        out["settle_locked"] = bool(locked)
+        out["settle_locked_code"] = locked["code"] if locked else None
+        return out
 
 
 @router.get("/liquidations")
@@ -131,6 +141,7 @@ def execute_liq(lid: int, user=Depends(require_roles("admin", "trader"))):
                 raise HTTPException(404, "强平单不存在")
             if item["status"] != "queued":
                 raise HTTPException(409, "状态不可执行")
+            # BUGFIX-08 锁标修锚：结算锁定期封死强平写路径，与 marks_svc 锁期禁改标同源
             if conn.execute("SELECT 1 FROM settle_batches WHERE status='locked'").fetchone():
                 raise HTTPException(409, "结算锁定中禁止强平")
             pos = conn.execute(
